@@ -1,37 +1,51 @@
 
 import os
-import time
 import requests
+from flask import Flask, request, abort
 
 TOKEN = os.getenv("BALE_BOT_TOKEN")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
+RENDER_URL = os.getenv("RENDER_EXTERNAL_URL")
 
 if not TOKEN:
     raise RuntimeError("BALE_BOT_TOKEN is not set")
 
-BASE_URL = f"https://tapi.bale.ai/bot{TOKEN}"
+if not WEBHOOK_SECRET:
+    raise RuntimeError("WEBHOOK_SECRET is not set")
 
+if not RENDER_URL:
+    raise RuntimeError("RENDER_EXTERNAL_URL is not set")
+
+BASE_URL = f"https://tapi.bale.ai/bot{TOKEN}"
+WEBHOOK_URL = f"{RENDER_URL.rstrip('/')}/webhook/{WEBHOOK_SECRET}"
+
+app = Flask(__name__)
 user_states = {}
 
 
 def send_message(chat_id, text):
-    url = f"{BASE_URL}/sendMessage"
-
     try:
-        requests.post(
-            url,
+        response = requests.post(
+            f"{BASE_URL}/sendMessage",
             json={
                 "chat_id": chat_id,
                 "text": text
             },
             timeout=20
         )
+        response.raise_for_status()
+        print("Message sent")
     except requests.RequestException as error:
         print("Send error:", error)
 
 
 def handle_message(message):
-    chat_id = message["chat"]["id"]
+    chat = message.get("chat", {})
+    chat_id = chat.get("id")
     text = (message.get("text") or "").strip()
+
+    if chat_id is None or not text:
+        return
 
     if text == "/start":
         user_states[chat_id] = "specialty"
@@ -88,46 +102,48 @@ def handle_message(message):
     )
 
 
-def main():
-    offset = None
+@app.route("/", methods=["GET"])
+def home():
+    return "DrYab Bot is running", 200
 
-    print("DrYab Bale Bot is running...")
 
-    while True:
+@app.route("/webhook/" + WEBHOOK_SECRET, methods=["POST"])
+def webhook():
+    update = request.get_json(silent=True)
+
+    if not isinstance(update, dict):
+        abort(400)
+
+    message = update.get("message")
+
+    if message:
         try:
-            params = {
-                "timeout": 25,
-                "limit": 100
-            }
-
-            if offset is not None:
-                params["offset"] = offset
-
-            response = requests.get(
-                f"{BASE_URL}/getUpdates",
-                params=params,
-                timeout=35
-            )
-
-            data = response.json()
-
-            if not data.get("ok"):
-                print("API error:", data)
-                time.sleep(5)
-                continue
-
-            for update in data.get("result", []):
-                offset = update["update_id"] + 1
-
-                message = update.get("message")
-
-                if message:
-                    handle_message(message)
-
+            handle_message(message)
         except Exception as error:
-            print("Error:", error)
-            time.sleep(5)
+            print("Message handling error:", error)
+
+    return "OK", 200
+
+
+def register_webhook():
+    try:
+        response = requests.post(
+            f"{BASE_URL}/setWebhook",
+            json={"url": WEBHOOK_URL},
+            timeout=20
+        )
+        response.raise_for_status()
+        result = response.json()
+        print("Webhook registration:", result)
+    except Exception as error:
+        print("Webhook registration error:", error)
+
+
+register_webhook()
 
 
 if __name__ == "__main__":
-    main()
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 10000))
+    )
